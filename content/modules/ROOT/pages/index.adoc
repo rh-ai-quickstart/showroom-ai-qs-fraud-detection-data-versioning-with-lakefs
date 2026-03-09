@@ -1,94 +1,168 @@
-= What is Showroom?
-:navtitle: What is Showroom?
+= Fraud Detection Data Versioning with lakeFS
+:navtitle: Fraud Detection with lakeFS
 
-Showroom is a web-based lab instruction platform for the https://demo.redhat.com[Red Hat Demo Platform].
-It combines rendered AsciiDoc content with embedded terminals, consoles, and interactive tools -- giving workshop and demo participants everything they need in a single browser tab.
+image:https://img.shields.io/badge/OpenShift%20AI-Quickstart-red[OpenShift AI Quickstart]
+image:https://img.shields.io/badge/lakeFS-data%20control%20plane-blue[lakeFS]
 
-== What Users See
+Use lakeFS as an AI data control plane on Red Hat OpenShift AI to train, version, and promote fraud detection data and model artifacts with Git-like workflows.
 
-When a participant opens their Showroom URL they get a split-pane interface:
+== Detailed Description
 
-* **Left pane** -- step-by-step lab instructions rendered from an https://antora.org[Antora] site you author in AsciiDoc.
-* **Right pane** -- one or more tabs such as:
-** A web terminal (SSH to a bastion, containerised CLI tools, or both).
-** The OpenShift web console embedded in an iframe.
-** A VS Code editor (Code Server).
-** A VNC desktop (noVNC).
-** Any external URL you choose.
+This quickstart demonstrates how fraud detection teams can manage datasets and model artifacts with the same operational patterns used for source code:
 
-The UI layout, tab names, and tab URLs are all controlled by a simple `ui-config.yml` file that lives in your content repository.
+* Branch data for experimentation.
+* Commit immutable snapshots for traceability.
+* Compare and merge validated changes into production.
+* Reproduce prior model outcomes from known data versions.
 
-== How It Gets Deployed
+The architecture separates storage from versioning semantics:
 
-This Ansible collection -- `agnosticd.showroom` -- is the primary way Showroom instances are deployed on the Red Hat Demo Platform.
-Depending on the environment type, you use one of two roles:
+* **Data plane (object storage)**: MinIO stores datasets, artifacts, and model binaries.
+* **Control plane (lakeFS)**: lakeFS overlays branch/commit/merge workflows on top of object storage.
+* **AI platform**: OpenShift AI workbenches, pipelines, and model-serving workflows read and write through the lakeFS S3-compatible endpoint.
 
-[cols="1,3",options="header"]
+After running this quickstart, you can answer:
+
+* Which exact dataset version trained the model currently in use?
+* What changed between model training runs?
+* Can we reproduce a previous training result exactly?
+* Can we promote or roll back a data change safely?
+
+=== Architecture Diagram
+
+image::https://raw.githubusercontent.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS/main/docs/images/lakefs-arch.png[lakeFS architecture]
+
+_The diagram shows MinIO as data storage, lakeFS as versioning control plane, and OpenShift AI components consuming versioned data through S3-compatible access._
+
+[cols="1,1,3",options="header"]
 |===
-|Role |Use when...
+|Layer/Component |Technology |Purpose
 
-|`ocp4_workload_showroom`
-|Your lab runs on an OpenShift 4 cluster.
-The role deploys Showroom as a pod using a Helm chart, complete with content rendering, terminals, and an OpenShift `Route`.
+|AI Platform
+|OpenShift AI
+|Runs notebooks, data science pipelines, and model workflows.
 
-|`vm_workload_showroom`
-|Your lab runs on a VM (RHEL, Fedora, etc.).
-The role deploys Showroom with rootless Podman, Traefik for TLS, and systemd for lifecycle management.
-|===
+|Data Control Plane
+|lakeFS
+|Adds Git-like operations (branch, commit, merge, revert) and lineage on object data.
 
-Both roles follow the same basic flow:
+|Object Storage
+|MinIO (S3-compatible)
+|Stores raw datasets, intermediate artifacts, and model binaries.
 
-. Clone your Antora content repository.
-. Inject runtime variables (credentials, hostnames, GUIDs) as AsciiDoc attributes.
-. Render the content to HTML.
-. Serve the content alongside the terminal and tab services you configured.
-. Publish the final URL back to the user.
+|Pipelines
+|Data Science Pipelines (Kubeflow Pipelines)
+|Automates data retrieval, training, and model upload through lakeFS.
 
-== Key Concepts
+|Notebook Runtime
+|JupyterLab Workbench
+|Interactive experimentation and model development.
 
-Content repository::
-A Git repo containing your AsciiDoc lab instructions, structured as an Antora component.
-You typically fork https://github.com/rhpds/showroom_template_nookbag[showroom_template_nookbag] and add your own pages.
-See xref:content-repo.adoc[].
-
-AgnosticV catalog item::
-The YAML configuration in the https://github.com/rhpds/agnosticv[agnosticv] repository that ties your content repo to an environment on the Red Hat Demo Platform.
-See xref:agnosticv-config.adoc[].
-
-User data::
-A set of key-value pairs (hostnames, passwords, URLs) written by infrastructure roles during provisioning and automatically injected into your content as Antora attributes.
-See xref:user-data.adoc[].
-
-UI configuration::
-A `ui-config.yml` file in your content repo that defines the tabs, layout width, and dynamic URLs shown alongside your lab instructions.
-See xref:ui-config.adoc[].
-
-== Where to Start
-
-[cols="1,3",options="header"]
-|===
-|Goal |Page
-
-|Get a Showroom lab running quickly
-|xref:quick-start.adoc[]
-
-|Create or structure a content repo
-|xref:content-repo.adoc[]
-
-|Wire up an AgnosticV catalog item
-|xref:agnosticv-config.adoc[]
-
-|Understand the full architecture
-|xref:architecture.adoc[]
-
-|Contribute to Showroom itself
-|xref:contributing.adoc[]
+|Model Management
+|OpenShift AI Model Registry
+|Tracks model metadata and lifecycle for registered models.
 |===
 
-== Related Projects
+== Requirements
 
-* https://github.com/agnosticd/showroom[agnosticd.showroom collection] -- this Ansible collection (you are here).
-* https://github.com/rhpds/showroom_template_nookbag[showroom_template_nookbag] -- the recommended content repo template.
-* https://github.com/rhpds/showroom-deployer[showroom-deployer] -- Helm charts that power OCP deployments.
-* https://github.com/rhpds/showroom-images[showroom-images] -- container images (content server, terminals, Antora, etc.).
-* https://github.com/rhpds/nookbag[nookbag] -- the zero-touch UI bundle.
+=== Minimum Hardware Requirements
+
+* CPU-only cluster is sufficient; no GPU is required for this quickstart.
+* Enough worker capacity for OpenShift AI workbench, pipeline server, lakeFS, and MinIO.
+
+=== Minimum Software Requirements
+
+* OpenShift cluster 4.20+ recommended
+* OpenShift AI 2.25+
+* OpenShift Service Mesh and OpenShift Serverless installed
+* OpenShift CLI (`oc`)
+* Helm 3.x
+
+=== Required User Permissions
+
+[cols="1,1,3",options="header"]
+|===
+|Chart |Required Role |Purpose
+
+|`fraud-detection-admin`
+|`cluster-admin`
+|Deploys PostgreSQL, Model Registry, DataScienceCluster patching, and cluster-level RBAC.
+
+|`fraud-detection`
+|`admin` (namespace)
+|Deploys lakeFS, MinIO, workbench assets, and Data Science Pipelines resources.
+|===
+
+== Deploy
+
+The deployment is Makefile-driven and installs one or both Helm charts depending on access level.
+
+=== Prerequisites
+
+* Logged in to OpenShift (`oc login ...`)
+* Helm and `oc` available locally
+* OpenShift AI components already installed
+
+=== Installation Steps
+
+. Clone the quickstart repository:
++
+[source,bash]
+----
+git clone https://github.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS.git
+cd Fraud-Detection-data-versioning-with-lakeFS/deploy
+----
+
+. Review available targets:
++
+[source,bash]
+----
+make help
+----
+
+. Deploy with one of these options:
++
+[source,bash]
+----
+# Full install (requires cluster-admin)
+make deploy-all
+
+# Split install (admin + namespace user)
+make deploy-admin
+make deploy
+----
+
+. Verify resources:
++
+[source,bash]
+----
+make get-pods
+make get-routes
+----
+
+. Access lakeFS from the exposed route and capture generated credentials for notebook/pipeline data connections.
+
+=== What You Will Run in the Demo
+
+* Train a fraud model from versioned training data in a lakeFS branch.
+* Save model artifacts back to lakeFS and commit immutable snapshots.
+* Execute pipeline workflows that read and write versioned objects.
+* Compare and promote validated branch data into `main`.
+
+== References
+
+* https://github.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS[Fraud Detection with lakeFS repository]
+* https://github.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS/blob/main/deploy/DEPLOY_README.md[Deployment guide]
+* https://github.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS/blob/main/docs/NOTEBOOKS.md[Notebooks guide]
+* https://github.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS/blob/main/docs/PIPELINES.md[Pipelines guide]
+* https://docs.lakefs.io/[lakeFS documentation]
+* https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed[OpenShift AI documentation]
+
+== Tags
+
+* **Product:** OpenShift AI
+* **Partner:** lakeFS
+* **Industry:** Financial Services
+* **Use case:** Data versioning
+* **Use case:** MLOps
+* **Use case:** Fraud detection
