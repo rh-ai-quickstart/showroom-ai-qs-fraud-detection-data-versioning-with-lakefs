@@ -132,6 +132,8 @@ make deploy-admin
 make deploy
 ----
 
+NOTE: `make deploy-all` requires `cluster-admin` permissions because it installs both cluster-scoped/admin components and namespace-scoped components.
+
 . Verify resources:
 +
 [source,bash]

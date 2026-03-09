@@ -1,18 +1,22 @@
-* xref:index.adoc[Fraud Detection with lakeFS]
+* xref:index.adoc[Fraud Detection Data Versioning with lakeFS]
 
-.Lab Walkthrough
+.Getting Started
 * xref:quick-start.adoc[Quick Start]
+* xref:architecture.adoc[Architecture Overview]
 * xref:content-repo.adoc[Repository and Data Layout]
+
+.Deployment Configuration
 * xref:agnosticv-config.adoc[Deployment Configuration]
 * xref:ui-config.adoc[UI Endpoints]
 * xref:user-data.adoc[Secrets and Variables]
-* xref:ocp4-role-reference.adoc[OpenShift Ops Reference]
-* xref:vm-role-reference.adoc[Notebook Workflow]
 
-.Deep Dives
-* xref:architecture.adoc[Architecture]
-* xref:deployer.adoc[Helm Charts]
-* xref:images.adoc[Images and Artifacts]
+.Operations and Workflows
 * xref:nookbag.adoc[lakeFS Workflows]
 * xref:ocp-integration.adoc[OpenShift AI Integration]
+* xref:deployer.adoc[Helm Charts]
+* xref:images.adoc[Images and Artifacts]
+
+.Reference
+* xref:ocp4-role-reference.adoc[OpenShift Ops Reference]
+* xref:vm-role-reference.adoc[Notebook Workflow]
 * xref:contributing.adoc[Contributing]

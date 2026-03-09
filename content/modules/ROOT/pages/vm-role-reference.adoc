@@ -1,7 +1,7 @@
-= Notebook Workflow Reference
+= Notebook and Pipeline Workflow Reference
 :navtitle: Notebook Workflow
 
-This page documents the notebook-driven flow used in the quickstart.
+This page documents the notebook and pipeline execution flow used in the quickstart.
 
 == Notebook Inventory
 
@@ -60,4 +60,20 @@ print(ref.get_commit())
 * `models/fraud/1/model.onnx` exists in `train01`.
 * A commit appears in lakeFS branch history.
 
-Next, use xref:nookbag.adoc[] to promote changes with branch/merge workflows.
+== Pipeline Workflow (OpenShift AI)
+
+Use this flow when you want a repeatable, UI-driven training run through Data Science Pipelines.
+
+. Open OpenShift AI and navigate to `Data Science Pipelines` -> `Pipelines`.
+. Import `demo/pipelines/7_get_data_train_upload_lakefs.yaml`.
+. Create a run and provide environment-specific values if prompted (repository/branch settings).
+. Wait for all pipeline tasks to reach `Succeeded`.
+. In lakeFS, verify updated files in `train01` and model output under `models/fraud/1/`.
+
+== Pipeline Success Criteria
+
+* Pipeline run status is `Succeeded`.
+* No failed tasks in the run graph.
+* lakeFS shows new or updated training artifacts from the run.
+
+Next, use xref:nookbag.adoc[] to promote changes with branch/merge workflows and xref:ocp4-role-reference.adoc[] for cluster-side pipeline validation commands.

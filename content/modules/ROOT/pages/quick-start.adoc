@@ -48,12 +48,14 @@ oc login --token="<token>" --server="https://api.<cluster-domain>:6443"
 +
 [source,bash]
 ----
-# Full install (cluster-admin)
+# Full install (requires cluster-admin)
 make deploy-all
 
-# Or user chart only
+# Or user chart only (namespace admin is sufficient)
 make deploy
 ----
+
+NOTE: `make deploy-all` installs both the admin and user charts and must be run by a user with `cluster-admin` privileges.
 
 . Verify pods and routes:
 +
@@ -74,4 +76,16 @@ After deployment, run this recommended sequence:
 . Run `2_save_model_lakefs.ipynb`.
 . Review the `train01` branch and commit in lakeFS UI.
 
-Continue with xref:vm-role-reference.adoc[] for notebook-by-notebook guidance and xref:ocp4-role-reference.adoc[] for validation and operations commands.
+== Run the Data Science Pipeline
+
+The quickstart also includes a pipeline flow so you can run training and artifact upload without a notebook session.
+
+. In OpenShift AI, open `Data Science Pipelines` -> `Pipelines`.
+. Import `demo/pipelines/7_get_data_train_upload_lakefs.yaml`.
+. Create a run from the imported pipeline and keep defaults (or set your branch/repository values for your environment).
+. Monitor run steps until all tasks complete successfully.
+. Verify output in lakeFS by checking for updated `train01` objects and a new model artifact under `models/fraud/1/`.
+
+You can validate pipeline runtime health with xref:ocp4-role-reference.adoc[] (`Data Science Pipelines Validation` section).
+
+Continue with xref:vm-role-reference.adoc[] for notebook and pipeline workflow details and xref:ocp4-role-reference.adoc[] for operations commands.
