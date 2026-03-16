@@ -10,7 +10,8 @@
 * xref:ui-config.adoc[UI Endpoints]
 * xref:user-data.adoc[Secrets and Variables]
 
-.Operations and Workflows
+.Notebooks and Workflows
+* xref:notebooks.adoc[Notebook Walkthrough]
 * xref:nookbag.adoc[lakeFS Workflows]
 * xref:ocp-integration.adoc[OpenShift AI Integration]
 * xref:deployer.adoc[Helm Charts]

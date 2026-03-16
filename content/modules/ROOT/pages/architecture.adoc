@@ -1,52 +1,371 @@
 = Architecture
-:navtitle: Architecture
+:navtitle: Architecture Overview
 
-The fraud detection quickstart separates storage, versioning, and AI runtime concerns so teams can scale safely.
+The fraud detection quickstart is built around a deliberate separation of three concerns: where bytes are stored, how data changes are tracked, and where AI workloads run.
+Understanding that separation is the key to understanding every other part of this demo.
 
-== Core Design
+image::https://raw.githubusercontent.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS/main/docs/images/lakefs-arch.png[lakeFS architecture diagram]
 
-* **Data plane**: MinIO stores bytes for datasets, features, and models.
-* **Control plane**: lakeFS adds Git-like branch/commit/merge on top of object data.
-* **AI platform**: OpenShift AI workbenches and pipelines consume lakeFS through S3-compatible APIs.
+== Core Design Principles
 
-image::https://raw.githubusercontent.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS/main/docs/images/lakefs-arch.png[lakeFS architecture]
+=== Data Plane vs. Control Plane
 
-== Component Responsibilities
+Most ML platforms treat storage as a single layer.
+This quickstart deliberately splits it in two.
 
-[cols="1,1,2",options="header"]
+*Data plane (MinIO)*: Stores the actual bytes — CSV files, ONNX model artifacts, scaler pickles, and pipeline outputs.
+MinIO exposes an S3-compatible API on port 9000 inside the cluster.
+Nothing in the workflow reads from MinIO directly; all access goes through lakeFS.
+
+*Control plane (lakeFS)*: Sits in front of MinIO and adds Git-like semantics — branch, commit, diff, merge, and revert — on top of the objects MinIO holds.
+lakeFS exposes its own S3-compatible API on port 8000.
+All notebooks, pipelines, and the model server point their S3 endpoint at lakeFS, not at MinIO.
+
+*AI platform (OpenShift AI)*: Consumes lakeFS as an S3 endpoint through data connections.
+Workbenches, pipeline steps, and the model server are all standard OpenShift AI components; they require no lakeFS-specific code beyond an endpoint URL and credentials swap.
+
+This design means lakeFS is entirely transparent to any S3-native tool.
+Switching from an unversioned S3 bucket to lakeFS requires only a credential and endpoint update.
+
+=== Why This Architecture Answers Hard MLOps Questions
+
+The separation above is what lets you answer questions that are otherwise difficult in ML systems:
+
+* _Which exact dataset trained the model in production?_ — Every model artifact is stored alongside the data on the same lakeFS branch and commit.
+* _What changed between training run v1 and v2?_ — lakeFS diff shows object-level changes between commits or branches.
+* _Can we reproduce last month's metrics exactly?_ — Pin the S3 path to a commit SHA instead of a branch name.
+* _Can we roll back a bad data update immediately?_ — Revert or re-point the branch; MinIO bytes are unchanged.
+
+== Component Map
+
+[cols="1,1,1,3",options="header"]
 |===
-|Layer |Technology |Responsibility
+|Layer |Component |Technology |Role in This Quickstart
+
+|Data storage
+|Object storage
+|MinIO (quay.io/minio/minio)
+|Stores all bytes: training CSVs, validation data, ONNX model, scaler artifacts, and pipeline run outputs. Exposes S3 API on port 9000 inside the cluster.
 
 |Data versioning
-|lakeFS
-|Branch, commit, diff, merge, and lineage for data and model artifacts.
-
-|Storage
-|MinIO
-|Durable object storage backend.
+|Version control gateway
+|lakeFS 1.73.0 (treeverse/lakefs)
+|Wraps MinIO with Git-like operations. All notebook and pipeline S3 calls target lakeFS port 8000, not MinIO directly. Uses MinIO as its blockstore backend.
 
 |Interactive development
-|OpenShift AI Workbench
-|Notebook authoring and experiment execution.
+|Workbench
+|OpenShift AI JupyterLab (TensorFlow 2025.2 image)
+|Runs the five demo notebooks. Auto-provisioned by the Helm chart with data connections and a git-sync job that clones the notebook repository on startup.
 
 |Workflow automation
-|Data Science Pipelines (KFP)
-|Repeatable multi-step training and upload workflow.
+|Pipeline server
+|Data Science Pipelines (Kubeflow Pipelines v2)
+|Orchestrates the automated training and model upload pipeline. Pipeline artifacts are stored in the `pipeline-artifacts` MinIO bucket, separate from lakeFS-versioned data.
 
 |Model lifecycle
-|OpenShift AI Model Registry
-|Track model metadata and model versions.
+|Model registry
+|OpenShift AI Model Registry (deployed in `rhoai-model-registries` namespace)
+|Stores model metadata, versions, and deployment history. Backed by PostgreSQL. Deployed by the admin Helm chart.
+
+|Model serving
+|Inference server
+|OpenShift AI Model Serving (OpenVINO Model Server)
+|Loads the ONNX model directly from the lakeFS S3 path and serves KServe v2 inference requests.
+
+|Database
+|Metadata store
+|PostgreSQL 16
+|Backs the Model Registry. Deployed by the admin chart in the `rhoai-model-registries` namespace.
 |===
 
-== Lineage Example
+== Namespace Layout
+
+The quickstart spans two OpenShift namespaces, installed by two separate Helm charts.
+This split exists because the Model Registry requires cluster-scoped resources that a namespace admin cannot create.
 
 [source,text]
 ----
-main ----------------------> production baseline
-  \
-   train01 -- commit A ---> train with new data
-           -- commit B ---> upload ONNX model
-           -- merge ------> promote approved artifacts to main
+rhoai-model-registries (cluster-admin required)
+├── postgresql deployment       # Model Registry metadata database
+├── ModelRegistry CR            # OpenShift AI Model Registry instance
+└── RBAC setup job              # Grants fraud-detection project registry access
+
+fraud-detection (namespace admin sufficient)
+├── lakefs deployment           # lakeFS versioning gateway (port 8000)
+├── minio statefulset           # Object storage backend (port 9000)
+├── notebook (JupyterLab)       # OpenShift AI workbench
+├── dspa                        # Data Science Pipeline Server (KFP v2)
+├── Secret: my-storage          # lakeFS credentials injected into workbench
+├── Secret: pipeline-artifacts  # MinIO credentials for pipeline artifacts
+└── post-install hooks          # Create MinIO buckets, lakeFS repos, upload pipeline
 ----
 
-This pattern enables reproducibility and controlled promotion without copying data across separate buckets.
+== Service Topology
+
+Inside the `fraud-detection` namespace, components communicate using in-cluster DNS.
+No external traffic is required for the data path.
+
+[source,text]
+----
+Notebooks / Pipelines
+        │  S3 calls (port 8000)
+        ▼
+  lakefs service (ClusterIP)
+  http://lakefs:8000
+        │  blockstore reads/writes (port 9000)
+        ▼
+  minio service (ClusterIP)
+  http://minio:9000
+        │  persists to
+        ▼
+  PersistentVolumeClaim (10 Gi)
+----
+
+The lakeFS Deployment waits for MinIO to pass a health check before starting, ensuring the blockstore is available on first boot.
+
+OpenShift Routes expose lakeFS and MinIO externally for browser-based UI access and initial credential setup.
+
+== lakeFS Repository and Object Layout
+
+lakeFS maps S3 semantics to its own versioning model:
+
+* An S3 *bucket name* corresponds to a *lakeFS repository*.
+* The *first path segment* after the bucket corresponds to a *lakeFS branch or commit SHA*.
+* Everything after that is a standard object key.
+
+The quickstart creates two repositories automatically at install time:
+
+[cols="1,1,2",options="header"]
+|===
+|Repository |Storage Namespace |Purpose
+
+|`my-storage`
+|`s3://my-storage/`
+|Primary demo repository. Holds training data, scaler artifacts, and the ONNX model on the `train01` branch.
+
+|`quickstart`
+|`s3://quickstart/`
+|lakeFS sample data repository, created with sample objects for orientation.
+|===
+
+The working object layout under the `my-storage` repository looks like this:
+
+[source,text]
+----
+s3://my-storage/
+├── main/                        ← production baseline branch
+│   └── [clean starting state]
+└── train01/                     ← experiment branch created by notebook 1
+    ├── data/
+    │   ├── train.csv
+    │   ├── validate.csv
+    │   └── test.csv
+    ├── artifact/
+    │   └── scaler.pkl
+    └── models/
+        └── fraud/
+            └── 1/
+                └── model.onnx   ← uploaded by notebook 2, served by model server
+----
+
+=== MinIO Buckets
+
+Three MinIO buckets are created by a post-install hook:
+
+[cols="1,2",options="header"]
+|===
+|Bucket |Purpose
+
+|`my-storage`
+|lakeFS blockstore for the `my-storage` repository. Holds the actual bytes for all versioned objects.
+
+|`quickstart`
+|lakeFS blockstore for the `quickstart` sample repository.
+
+|`pipeline-artifacts`
+|Direct MinIO bucket (not versioned by lakeFS) used by the Data Science Pipeline Server to store KFP run artifacts, logs, and intermediate outputs.
+|===
+
+== Helm Charts and What They Deploy
+
+=== `fraud-detection` Chart (namespace admin)
+
+Deployed to the `fraud-detection` namespace.
+This chart contains everything needed to run the demo.
+
+[cols="1,3",options="header"]
+|===
+|Resource group |What is installed
+
+|lakeFS
+|Deployment, Service, Route, ServiceAccount, ConfigMap with blockstore config pointing at MinIO.
+
+|MinIO
+|StatefulSet, Service, Route, 10 Gi PVC, Secret (`pipeline-artifacts`) with access credentials.
+
+|Notebook
+|OpenShift AI `Notebook` CR (JupyterLab, TensorFlow 2025.2 image), 20 Gi PVC, `my-storage` data connection secret, 2 Gi shared memory volume.
+
+|Git sync job
+|One-time `Job` that clones the quickstart repository into the notebook PVC on first boot so notebooks are available immediately.
+
+|Data Science Pipelines
+|`DataSciencePipelinesApplication` (DSPA) CR, backed by MariaDB for pipeline metadata and the `pipeline-artifacts` MinIO bucket for artifact storage.
+
+|Pipeline upload hook
+|Post-install `Job` that waits for the DSPA API server and then uploads `7_get_data_train_upload_lakefs.yaml` so the pipeline appears in the dashboard without manual import.
+
+|lakeFS repo setup hook
+|Post-install `Job` that creates the `my-storage` and `quickstart` lakeFS repositories using the lakeFS API.
+
+|RBAC
+|`ServiceAccount` (`demo-setup`) and `RoleBinding` used by setup jobs.
+|===
+
+=== `fraud-detection-admin` Chart (cluster-admin)
+
+Deployed to the `rhoai-model-registries` namespace.
+Required only for the Model Registry feature.
+
+[cols="1,3",options="header"]
+|===
+|Resource group |What is installed
+
+|PostgreSQL
+|Deployment, Service, 1 Gi PVC, ConfigMap, Secret with database credentials.
+
+|Model Registry
+|`ModelRegistry` CR (`lakefs-model-registry`) with REST (port 8080) and gRPC (port 9090) endpoints.
+
+|DSC patch hook
+|Post-install `Job` that patches the `DataScienceCluster` to set `modelregistry.managementState: Managed`, enabling the registry in OpenShift AI.
+
+|RBAC setup job
+|Post-install `Job` that grants the `fraud-detection` project and configured users access to the Model Registry.
+|===
+
+NOTE: If you do not have cluster-admin access, skip the admin chart with `make deploy`.
+The core lakeFS demo — notebooks, versioned data, and pipeline — runs without the Model Registry.
+
+== Data Flow: Notebook Workflow
+
+The following sequence shows how data and model artifacts move through the system during the notebook workflow.
+
+[source,text]
+----
+Notebook 0 (readiness check)
+  └─ Verifies env vars, lakeFS connection, S3 connectivity
+
+Notebook 1 (experiment and train)
+  ├─ Creates branch: train01 ← main
+  ├─ PUT s3://my-storage/train01/data/train.csv      → lakeFS → MinIO
+  ├─ PUT s3://my-storage/train01/data/validate.csv   → lakeFS → MinIO
+  ├─ Reads data back via s3fs S3 interface
+  ├─ Trains TensorFlow neural network (CPU, ~1–2 min)
+  ├─ Exports model to local models/fraud/1/model.onnx
+  └─ PUT s3://my-storage/train01/artifact/scaler.pkl → lakeFS → MinIO
+
+Notebook 2 (save model)
+  ├─ PUT s3://my-storage/train01/models/fraud/1/model.onnx → lakeFS → MinIO
+  └─ COMMIT train01 → immutable snapshot with commit SHA
+
+Model Server (deploy after notebook 2)
+  └─ Reads s3://my-storage/train01/models/fraud/1/ via lakeFS S3 gateway
+
+Notebook 5 (inference test)
+  └─ HTTP POST to model server inference endpoint
+
+lakeFS UI (review)
+  ├─ Compare train01 diff vs. main
+  └─ Merge train01 → main to promote artifacts
+----
+
+== Data Flow: Automated Pipeline Workflow
+
+The KFP v2 pipeline (`7_get_data_train_upload_lakefs.yaml`) automates the same steps without a notebook session.
+
+[source,text]
+----
+┌─────────────┐     ┌──────────────┐     ┌──────────────┐
+│  get-data   │────▶│ train-model  │────▶│ upload-model │
+└─────────────┘     └──────────────┘     └──────────────┘
+       │                    │                     │
+       ▼                    ▼                     ▼
+ Downloads CSVs      Creates train01        Uploads ONNX model
+ from GitHub         branch, uploads        to lakeFS
+                     data to lakeFS,        train01 branch
+                     trains model,
+                     exports ONNX
+----
+
+Each component runs in an isolated pod using the `quay.io/modh/runtime-images:runtime-cuda-tensorflow-ubi9-python-3.9-2024a-20240523` base image and installs its own dependencies at runtime.
+Pipeline run artifacts (logs, intermediate outputs) are stored in the `pipeline-artifacts` MinIO bucket, which is separate from the lakeFS-versioned data path.
+
+== Data Versioning Concepts
+
+lakeFS exposes Git-like operations on top of S3 objects.
+The key concepts used in this quickstart are:
+
+*Branch*: An isolated view of the repository.
+The `train01` branch is created from `main` so that data writes during a training run do not affect the production baseline until explicitly promoted.
+
+*Commit*: An immutable, addressable snapshot of the branch at a point in time.
+After notebook 2 uploads the model and calls `branchTraining.commit(...)`, the branch state is frozen under a commit SHA.
+You can read data from any past commit using the SHA as the path prefix instead of a branch name.
+
+*Merge*: Promotes approved changes from one branch into another.
+Merging `train01` into `main` publishes the validated model and data to the production branch.
+
+*Diff*: Shows which objects changed between two branches or commits.
+Use this in the lakeFS UI to audit what a training run produced before merging.
+
+=== Lineage Example
+
+The diagram below shows the commit history for a single training run.
+
+[source,text]
+----
+main ──────────────────────────────────────── [production baseline]
+  \
+   train01 ── commit A ──────────────────── data + artifacts uploaded
+            ── commit B ──────────────────── ONNX model uploaded
+            ── merge into main ────────────── artifacts promoted to production
+----
+
+Because every object write is tied to a branch, and every branch snapshot is tied to a commit, you can always answer: _which dataset produced which model artifact_.
+
+== Resource Requirements
+
+The table below summarises the default resource allocations from the Helm chart values.
+No GPU is required for this quickstart.
+
+[cols="1,1,1",options="header"]
+|===
+|Component |CPU (request / limit) |Memory (request / limit)
+
+|lakeFS
+|500m / 2
+|1 Gi / 2 Gi
+
+|MinIO
+|200m / 2
+|1 Gi / 2 Gi
+
+|JupyterLab notebook
+|1 / 2
+|4 Gi / 8 Gi
+
+|PostgreSQL (admin chart)
+|100m / 1
+|256 Mi / 512 Mi
+|===
+
+The Data Science Pipeline Server (DSPA) deploys several sub-components (API server, persistence agent, scheduled workflow, MariaDB) whose resource usage scales with pipeline run volume.
+Default allocations are sufficient for the demo workload.
+
+== References
+
+* https://docs.lakefs.io/v1.73/[lakeFS 1.73 documentation]
+* https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/2.25[OpenShift AI 2.25 documentation]
+* https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/2.25/html/working_with_data_science_pipelines[Data Science Pipelines guide]
+* https://github.com/rh-ai-quickstart/Fraud-Detection-data-versioning-with-lakeFS[Source repository]

@@ -1,0 +1,353 @@
+= Notebook Walkthrough
+:navtitle: Notebook Walkthrough
+
+This guide walks you through each notebook in the fraud detection quickstart, explaining what each does and how it builds on the previous step.
+All notebooks are located in `demo/notebooks/` inside the cloned repository and run inside the JupyterLab workbench provisioned by the Helm chart.
+
+== Before You Begin
+
+=== Open the Workbench
+
+. In the OpenShift AI dashboard, navigate to *Data Science Projects* and select the `fraud-detection` project.
+. Click the *Open* link next to your workbench to launch JupyterLab.
+. In the file browser on the left, navigate to `demo/notebooks/`.
+
+=== Required Data Connections
+
+The workbench must have the following data connections attached so that environment variables are injected into every notebook session:
+
+[cols="1,1,2",options="header"]
+|===
+|Data Connection |Secret Name |Purpose
+
+|lakeFS Storage
+|`my-storage`
+|Provides credentials and endpoint for the lakeFS S3 gateway.
+
+|Pipeline Artifacts
+|`pipeline-artifacts`
+|Stores pipeline run outputs.
+|===
+
+=== Required Environment Variables
+
+Each notebook reads credentials from environment variables populated by the data connection secrets above.
+
+[cols="2,3",options="header"]
+|===
+|Variable |Description
+
+|`LAKECTL_CREDENTIALS_ACCESS_KEY_ID`
+|lakeFS access key ID.
+
+|`LAKECTL_CREDENTIALS_SECRET_ACCESS_KEY`
+|lakeFS secret access key.
+
+|`LAKECTL_SERVER_ENDPOINT_URL`
+|lakeFS S3-compatible gateway URL (e.g., `http://lakefs:8000`).
+
+|`LAKEFS_REPO_NAME`
+|Name of the lakeFS repository (e.g., `my-storage`).
+
+|`LAKEFS_DEFAULT_REGION`
+|Region string required for S3 compatibility (e.g., `us-east-1`).
+|===
+
+NOTE: If you are unsure where these values come from, see xref:ui-config.adoc[UI Endpoints] for the lakeFS route and xref:user-data.adoc[] for secret mapping.
+
+== Run the Notebooks in Order
+
+Run the notebooks in the sequence below.
+Each notebook depends on work completed by the previous one.
+
+[cols="1,2,2",options="header"]
+|===
+|Step |Notebook |What it produces
+
+|0
+|`0_quickstart-readiness-check.ipynb`
+|Confirms environment is healthy before you start.
+
+|1
+|`1_experiment_train_lakefs.ipynb`
+|Trains the model and writes a local ONNX file.
+
+|2
+|`2_save_model_lakefs.ipynb`
+|Uploads the ONNX model to lakeFS and commits.
+
+|5
+|`5_rest_requests_single_model_lakefs.ipynb`
+|Sends live inference requests to the deployed model server.
+
+|8
+|`8_distributed_training_lakefs.ipynb`
+|Scales training across Ray workers using lakeFS for shared data.
+|===
+
+== Notebook 0 — Quickstart Readiness Check
+
+*File:* `0_quickstart-readiness-check.ipynb`
+
+Run this notebook first to confirm that all required services and credentials are reachable.
+No model work is performed here; a clean run means your environment is ready.
+
+=== What It Checks
+
+* Python environment and required package availability.
+* lakeFS connection using the environment variable credentials.
+* S3/MinIO connectivity through the lakeFS gateway.
+* Presence of all required environment variables.
+
+=== Steps
+
+. Open `0_quickstart-readiness-check.ipynb` in JupyterLab.
+. Select *Run → Run All Cells*.
+. Review the output of each cell — a successful check prints a confirmation message for each service.
+. If any check fails, verify the data connection secret values in the OpenShift AI dashboard before proceeding.
+
+=== Expected Outcome
+
+All connectivity checks pass with no errors.
+You are now ready to proceed to the training notebook.
+
+== Notebook 1 — Experiment and Train with lakeFS
+
+*File:* `1_experiment_train_lakefs.ipynb`
+
+This is the primary training notebook.
+It demonstrates the full ML workflow: create a versioned branch in lakeFS, upload training data to that branch, train a fraud detection model, and export it to ONNX format.
+
+=== Workflow Overview
+
+. *Install dependencies* — installs `onnx`, `onnxruntime`, `tf2onnx`, `lakefs`, and `s3fs` inside the notebook session.
+. *Connect to lakeFS* — reads credentials from environment variables and creates a repository object.
+. *Create a training branch* — creates a `train01` branch from `main` in lakeFS so that data changes are isolated.
+. *Upload training data* — writes `data/train.csv` to the `train01` branch through the lakeFS SDK.
+. *Load data via S3* — reads the same CSV back using the S3-compatible endpoint so the same code works with any S3-native tool.
+. *Build and train the model* — defines a small fully-connected TensorFlow neural network and trains for a short number of epochs (CPU-only, no GPU required).
+. *Export to ONNX* — converts the Keras model to ONNX format and saves it locally at `models/fraud/1/model.onnx`.
+. *Test the model* — runs ONNX inference on the test split and prints accuracy, precision, and recall metrics.
+
+=== Steps
+
+. Open `1_experiment_train_lakefs.ipynb`.
+. Select *Run → Run All Cells*.
+. When training completes, verify the following output appears:
+** Accuracy, precision, and recall values.
+** A confusion matrix visualization.
+** Confirmation that `models/fraud/1/model.onnx` was written locally.
+
+=== lakeFS: What Just Happened
+
+The notebook created a branch called `train01` in lakeFS.
+The training data was written to that branch.
+The branch is now ahead of `main` by one uncommitted write.
+The model file itself is still only local at this point — the next notebook pushes it to lakeFS.
+
+=== Expected Outcome
+
+* `models/fraud/1/model.onnx` exists in the notebook working directory.
+* The `train01` branch in lakeFS contains `data/train.csv`, `data/validate.csv`, and `data/test.csv`.
+
+== Notebook 2 — Save the Model to lakeFS
+
+*File:* `2_save_model_lakefs.ipynb`
+
+This notebook uploads the locally trained ONNX model artifact to the `train01` branch in lakeFS and creates an immutable commit that records the model alongside the training data.
+
+=== Workflow Overview
+
+. *Install dependencies* — installs `boto3`, `botocore`, and `lakefs`.
+. *Configure S3 client* — creates a `boto3` session pointed at the lakeFS endpoint using the environment variable credentials.
+. *Verify pre-upload state* — lists objects under `models/` in lakeFS (empty on first run).
+. *Upload the model directory* — recursively uploads everything under `models/` to `train01/models/` in lakeFS.
+. *Confirm upload* — lists objects again to verify the ONNX file appears at `train01/models/fraud/1/model.onnx`.
+. *Commit the branch* — creates a lakeFS commit with the message `Uploaded data, artifacts and model`, making the snapshot immutable and addressable by commit ID.
+
+=== Steps
+
+. Open `2_save_model_lakefs.ipynb`.
+. Select *Run → Run All Cells*.
+. Confirm the output shows `models/fraud/1/model.onnx` in the second listing.
+. Note the commit ID printed after the commit cell — this ID pins the exact data and model version used in this training run.
+
+=== Verify in the lakeFS UI
+
+. Open the lakeFS route (see xref:ui-config.adoc[UI Endpoints]).
+. Navigate to your repository → *Branches* → `train01`.
+. Confirm `models/fraud/1/model.onnx` appears under *Objects*.
+. Click *Commits* to see the recorded commit with its message and timestamp.
+
+=== Expected Outcome
+
+* `train01` branch contains a committed snapshot of both data and model artifacts.
+* Commit ID is recorded for future reproducibility and audit.
+
+== Deploy the Model After Saving
+
+After Notebook 2 commits the model to lakeFS, you need to deploy it to OpenShift AI Model Serving so it can serve inference requests.
+
+=== Step 1 — Create a Model Server
+
+. In the OpenShift AI dashboard, navigate to *Data Science Projects* → `fraud-detection`.
+. Click *Add model server* (or open an existing one).
+. Set the following values:
++
+[cols="1,2",options="header"]
+|===
+|Field |Value
+
+|Model server name
+|`fraud-detection`
+
+|Serving runtime
+|`OpenVINO Model Server` (supports ONNX)
+
+|Number of replicas
+|`1`
+
+|Model server size
+|Small (1 CPU, 2 Gi memory is sufficient)
+|===
+. Click *Add*.
+
+=== Step 2 — Deploy the Model
+
+. On the model server row, click *Deploy model*.
+. Fill in the deployment form:
++
+[cols="1,2",options="header"]
+|===
+|Field |Value
+
+|Model name
+|`fraud`
+
+|Model framework
+|`onnx - 1`
+
+|Existing data connection
+|`my-storage`
+
+|Path
+|`train01/models/fraud/1`
+|===
+
+NOTE: The path `train01/models/fraud/1` maps to the lakeFS branch `train01` and the object path `models/fraud/1/model.onnx`.
+lakeFS exposes this as an S3-compatible URL so Model Serving reads it directly.
+
+. Click *Deploy*.
+
+=== Step 3 — Wait for the Model to Load
+
+. The model server row shows a status indicator.
+. Wait until the status transitions to *Loaded* (this may take one to two minutes).
+. Copy the *Inference endpoint* URL shown in the dashboard — you will use this in Notebook 5.
+
+=== Step 4 — Verify with oc
+
+[source,bash]
+----
+oc get inferenceservice -n fraud-detection
+----
+
+The `READY` column should show `True` and the `URL` column should show the external route.
+
+=== Promote to main (optional)
+
+Once the model is validated, merge the `train01` branch into `main` in lakeFS to record the approved state:
+
+. Open the lakeFS UI and navigate to your repository.
+. Click *Compare* and select `train01` as the source and `main` as the destination.
+. Review the diff, then click *Merge* to promote the artifacts to `main`.
+
+This preserves the full lineage: which data version trained the model, when it was committed, and when it was promoted.
+
+== Notebook 5 — REST Inference Requests
+
+*File:* `5_rest_requests_single_model_lakefs.ipynb`
+
+Tests the deployed model by sending HTTP inference requests using the KServe v2 inference protocol.
+Run this notebook after the model server is in *Loaded* state.
+
+=== Before Running
+
+You need the inference endpoint URL from the model server deployment (see Step 3 above).
+Update the following variable at the top of the notebook:
+
+[source,python]
+----
+infer_endpoint = "http://fraud-detection-predictor-ext.fraud-detection.svc.cluster.local:8888"
+deployed_model_name = "fraud"
+----
+
+Replace the endpoint with either the internal cluster URL shown above or the external OpenShift route from the dashboard.
+
+=== Workflow Overview
+
+. *Configure endpoint* — sets the inference URL and model name.
+. *Build request* — constructs a KServe v2 JSON payload with five float inputs matching the model's input shape `[1, 5]`.
+. *Example 1 (legitimate transaction)* — sends a coffee-shop purchase scenario (same location, chip used, pin used) and expects a low fraud score.
+. *Example 2 (fraudulent transaction)* — sends a stolen-card scenario (far location, no chip, no pin, online purchase) and expects a high fraud score.
+
+=== Steps
+
+. Open `5_rest_requests_single_model_lakefs.ipynb`.
+. Update `infer_endpoint` to match your deployed model's URL.
+. Select *Run → Run All Cells*.
+. Verify that Example 1 returns a score near `0` (not fraud) and Example 2 returns a score near `1` (fraud).
+
+=== Expected Outcome
+
+Both inference examples return predictions that match the expected fraud classification.
+
+== Notebook 8 — Distributed Training with Ray
+
+*File:* `8_distributed_training_lakefs.ipynb`
+
+Demonstrates how to scale the same fraud detection training job across multiple workers using Ray on OpenShift AI (Codeflare SDK).
+lakeFS provides a consistent, versioned data source that all workers access simultaneously through the S3-compatible endpoint.
+
+NOTE: This notebook requires a Codeflare-enabled OpenShift AI installation and a Kueue local queue.
+It is an advanced optional step and is not required to complete the core quickstart.
+
+=== Workflow Overview
+
+. *Create a training branch* — creates a dedicated lakeFS branch for the distributed experiment.
+. *Upload training data* — writes data to the branch so all Ray workers read from the same versioned path.
+. *Authenticate to OpenShift* — uses `oc login` output from the OpenShift console to grant Codeflare SDK cluster access.
+. *Configure the Ray cluster* — uses the Codeflare SDK to define worker count, image, and Kueue local queue name.
+. *Start the cluster* — submits Kubernetes objects to spin up the Ray cluster (takes one to two minutes).
+. *Submit the training job* — sends the training script to the Ray cluster with the correct runtime environment and lakeFS environment variables.
+. *Monitor progress* — tails job logs from the Ray dashboard or directly in the notebook.
+. *Clean up* — stops and deletes the Ray cluster to free resources.
+
+=== Steps
+
+. Open `8_distributed_training_lakefs.ipynb`.
+. Update the MinIO / lakeFS access key and secret key values in the *Define lakeFS Repository* section.
+. Generate an `oc login` token from the OpenShift web console (*User menu → Copy login command*) and paste it into the authentication cell.
+. Run cells in order through cluster creation and job submission.
+. Watch the logs cell for training progress across workers.
+. Run the cleanup cells to remove the Ray cluster when training finishes.
+
+=== Key Concepts
+
+* *Data consistency* — all Ray workers pin to the same lakeFS branch, so every worker reads identical data regardless of concurrent uploads elsewhere.
+* *Reproducibility* — the lakeFS commit SHA recorded after upload ensures the exact dataset version used is captured alongside model artifacts.
+* *Scalability* — the lakeFS S3 gateway handles concurrent reads from multiple workers without additional configuration.
+
+=== Expected Outcome
+
+* Training completes across all Ray workers.
+* Model artifacts are uploaded to the lakeFS branch and committed.
+* Ray cluster is deleted and resources are freed.
+
+== Next Steps
+
+After completing the notebooks, you can:
+
+* Run the automated pipeline version of the training workflow — see xref:quick-start.adoc#run-the-data-science-pipeline[Run the Data Science Pipeline] in the Quick Start.
+* Explore the lakeFS UI to inspect branches, commits, and diffs — see xref:ui-config.adoc[UI Endpoints].
+* Review the repository and object layout — see xref:content-repo.adoc[Repository and Data Layout].
